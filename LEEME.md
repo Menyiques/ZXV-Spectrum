@@ -3,8 +3,8 @@
 Programa nativo de ZX-V (`spectrum.zxv`) que funciona en cualquier ZX-V
 (la máquina de las dos Pico 2, el emulador oficial o ZXV-Pi). El Z80 es el
 núcleo de ZXC (`z80.c`, `z80.h`: código propio, exacto al ciclo de máquina),
-compilado con la memoria en línea y paginada (`build.sh` hace
-`out/z80_fast.c`).
+compilado con la memoria en línea, paginada y con la contención de la ULA
+(`build.sh` hace `out/z80_fast.c`; los tiempos de la ULA están en `ula.h`).
 
 **Las ROM del Spectrum no van con el programa**: hay que poner en la misma
 carpeta que `spectrum.zxv` `48.rom` (16 KB), `128.rom` (32 KB: la del
@@ -13,32 +13,55 @@ el 48K usa su segunda mitad.
 
 ## Uso
 
-1. Copia `spectrum.zxv`, las ROM y tus `.tap`, `.z80` o `.sna` en una
+1. Copia `spectrum.zxv`, las ROM y tus `.tap`, `.tzx`, `.z80` o `.sna` en una
    carpeta de la tarjeta (en ZXV-Pi, la carpeta `zxv`).
 2. En el BASIC de ZX-V: `LOAD "spectrum"`.
 3. Sale el selector: flechas para elegir, Enter para abrir, Retroceso para
    subir de carpeta, una letra para saltar, **F2** para cambiar entre 48K y
    128K (con las dos ROM). Esc va al BASIC del Spectrum.
 
-Los `.z80` y `.sna` eligen el modelo solos. Los `.tap` se cargan en el
-modelo que diga el selector: en el 48K se teclea `LOAD ""`, en el 128K se
-pulsa Enter en el menú (Tape Loader).
+Los `.z80` y `.sna` eligen el modelo solos. Las cintas (`.tap`, `.tzx`) se
+cargan en el modelo que diga el selector: en el 48K se teclea `LOAD ""`, en
+el 128K se pulsa Enter en el menú (Tape Loader). La cinta anda sola cuando
+un cargador la lee y se para cuando deja de hacerlo; F5 la rebobina.
 
 Durante el juego: **F1** el selector (Esc vuelve al juego), **F5**
 reiniciar, **F10** volver al BASIC de ZX-V. Teclado como en ZX-V (Shift =
 CAPS SHIFT, Ctrl = SYMBOL SHIFT, Esc = BREAK, cursores = CAPS SHIFT + 5–8)
 y el mando 1 como Kempston.
 
-## Qué hace (fase 4, 20-12-2026)
+## Qué hace (fase 5, 20-12-2026)
 
 - 50 imágenes por segundo: 5 de cada 6 VBLANK de ZX-V (entre medias, la CPU
   de ZX-V queda parada). 69.888 T por imagen en el 48K y 70.908 en el 128K.
 - 128K: los 8 bancos de RAM (en la VRAM oculta de ZX-V), el puerto 0x7FFD
   (banco en 0xC000, ROM, pantalla sombra del banco 7 y bloqueo) y el AY.
-- Pantalla: bitmap y atributos al modo 0 (256×192), parpadeo y borde (un
-  color por imagen).
-- `.tap`: trampa en LD-BYTES de la ROM de 48K (0x0556): carga al instante.
-  Solo cargadores normales de la ROM.
+- Contención de la ULA como en ZXC: en cada acceso a la memoria contendida
+  (0x4000-0x7FFF, y en el 128K los bancos impares en 0xC000), en los ciclos
+  internos con esa dirección en el bus y en la E/S (los cuatro patrones).
+  El bus flotante: los puertos que nadie contesta dan lo que la ULA lee de
+  la pantalla en ese momento.
+- Pantalla por línea: cada línea se toma cuando el haz llega a ella, así que
+  los efectos multicolor (Nirvana, BIFROST) y las rayas del borde salen
+  bien. Se dibuja en la página oculta de ZX-V y se cambia de página al
+  acabar la imagen; el borde de cada una de las 240 líneas va por la tabla
+  por línea de ZX-V.
+- Cintas: `.tap` y `.tzx`. Un generador de pulsos lleva la señal de EAR
+  (bloques 0x10 normal, 0x11 turbo, 0x12 tono, 0x13 pulsos, 0x14 datos,
+  0x15 grabación directa, 0x18 CSW en RLE, 0x19 generalizado, 0x20 pausa y
+  parada, 0x23 salto, 0x24/0x25 bucle, 0x26/0x27 llamadas, 0x2A parada en
+  48K, 0x2B nivel; los de texto se saltan), hasta 8192 bloques. Cuando se
+  llama a LD-BYTES de la ROM con un bloque normal delante, se carga al
+  instante: entrando por 0x0556 o por 0x0562 (tras el DI, como hacen las
+  demos que siguen con música mientras cargan, por ejemplo Bad Apple 2). Los
+  cargadores propios leen los pulsos.
+- La cinta se pone en marcha cuando el programa lee EAR como un cargador
+  (el mismo IN repetido enseguida con el contador B cambiando de uno en uno)
+  y se para tras un segundo sin hacerlo, en un bloque de parada o al final.
+  Mientras anda, la emulación va tan deprisa como puede, sin sonido (en el
+  simulador del PC, unas 1,2 veces; en la Pi, varias veces más), y el bucle
+  de muestreo de la ROM y sus copias se saltan de golpe hasta el flanco
+  siguiente.
 - `.z80` (versiones 1, 2 y 3, de 48K y 128K) y `.sna` (48K y 128K).
 - Beeper (bit 4 del puerto 0xFE) por los canales de muestras 8-11 de ZX-V.
   Cada imagen del Spectrum (20 ms) son 960 muestras de 48 kHz, cada una con
@@ -50,16 +73,25 @@ y el mando 1 como Kempston.
   por la cola con marca de tiempo: cada escritura suena a la hora de su
   T-estado, en la misma escala que el beeper.
 
-Probado en el simulador del PC: el BASIC de los dos modelos, `.tap` en 48K
-y en 128K (Mario Bros Game & Watch, una demo de efectos del AY), snapshots
-de prueba (SNA de 48K y 128K, Z80 v1 comprimido y v3 de 48K y 128K) y F1 a
-mitad de juego. Un tono de beeper y uno del AY salen a la frecuencia exacta
-y sin cortes. En la Pi 3B real, el beeper (fase 3). Con un juego de 48K en
-marcha usa unos 79 M de los 144 M ciclos por segundo de ZX-V (la paginación
-cuesta un 8 %).
+Probado en el simulador del PC:
+- lo de la fase 4: el BASIC de los dos modelos, Mario Bros Game & Watch, la
+  demo de efectos del AY en 128K, snapshots de prueba y los tonos exactos;
+- un TZX de prueba con un bloque de cada tipo de datos (0x11, 0x12+0x13+0x14,
+  0x19 y 0x15) leído pulso a pulso por la ROM: la misma pantalla que con el
+  TAP de bloques normales;
+- un cargador turbo propio en RAM con pulsos a la mitad de los de la ROM:
+  la pantalla llega exacta, byte a byte;
+- multicolor: una prueba que cambia el borde y un atributo en cada línea, y
+  las demos de Nirvana y BIFROST;
+- juegos y demos: Ringo (128K, baja resolución multicolor), DreamWalker:
+  Alter Ego 2 y Stormfinch (Nirvana) y Bad Apple 2 (128K, 4352 bloques
+  cargados mientras suena la música).
 
-Falta: TZX y cargadores turbo, contención de la ULA y efectos de borde por
-línea.
+Con un juego de 48K en marcha la emulación cuesta un 20 % más que en la
+fase 4 por la contención.
+
+Falta: probarlo con cargadores turbo de juegos reales (Speedlock, Alkatraz...),
+el bloque 0x18 con compresión Z-RLE y los formatos PZX y CSW sueltos.
 
 ## Velocidad
 
