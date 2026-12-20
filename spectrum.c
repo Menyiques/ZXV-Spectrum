@@ -1,5 +1,5 @@
 /*
- * spectrum.c - Un Spectrum 48K como programa nativo de ZX-V (fase 2).
+ * spectrum.c - Un Spectrum 48K como programa nativo de ZX-V (fase 3).
  *
  * El Z80 es el núcleo de ZXC (z80.c, exacto al ciclo de máquina) con la
  * memoria en línea (build.sh hace z80_fast.c). La ROM del Spectrum no va con
@@ -13,9 +13,11 @@
  * - Ficheros: .z80 (versiones 1, 2 y 3, solo 48K), .sna (48K) y .tap,
  *   este con una trampa en LD-BYTES de la ROM (carga al instante) y
  *   LOAD "" tecleado solo.
+ * - Sonido: el beeper (bit 4 del puerto 0xFE) por un canal de muestras
+ *   de ZX-V: 960 muestras por imagen, con los niveles intermedios.
  * - Teclas: F1 el selector de ficheros, F5 reiniciar, F10 volver al BASIC.
  *
- * Aún no: contención de la ULA, sonido (fase 3), 128K (fase 4), TZX.
+ * Aún no: contención de la ULA, AY y 128K (fase 4), TZX.
  */
 #include <stdint.h>
 #include "zxv.h"
@@ -44,6 +46,119 @@ static uint8_t autokeys[8];          /* lo que se teclea solo (1 = pulsada) */
 static uint32_t frames;
 #define FRAME_T 69888
 
+/* ------------------------------------------------------------------ */
+/* Sonido: el beeper por un canal de muestras de ZX-V (spec 5.6)        */
+/*                                                                      */
+/* Cada imagen del Spectrum son 20 ms: 960 muestras de 48 kHz. Durante  */
+/* la imagen se apuntan los T-estados en que cambia el bit 4 del puerto */
+/* 0xFE; al acabar, cada muestra es la parte de su tiempo (72,8 T) con  */
+/* el altavoz arriba, así que los cambios muy rápidos (los efectos que  */
+/* juegan con la anchura del pulso) salen como niveles intermedios.     */
+/* Las muestras se suben a un anillo de 0,5 s en la memoria de sonido,  */
+/* que los canales 8-11 tocan en bucle a 48 kHz desde snd_t0 (us de   */
+/* ZX-V): dos a cada lado, para que suene como el beeper de ZX-V.      */
+/* La muestra wpos del anillo suena en snd_t0 + wpos / 48 ms: se escribe*/
+/* unos 30 ms por delante (la imagen se emula de golpe tras el VBLANK y */
+/* las 5 de cada 6 VBLANK la adelantan hasta 13 ms). Si se sale del     */
+/* margen (al empezar, tras el selector, si va lento), vuelve a empezar.*/
+
+#define SND_CH     8                             /* los canales 8-11 */
+#define SND_VOL    54                            /* 4 x 54: el volumen del beeper de ZX-V */
+#define SND_SLOT   255                           /* su entrada en la tabla */
+#define SND_RING   24000u                        /* 0,5 s: 25 imágenes */
+#define SND_FRAME  960u                          /* muestras por imagen */
+#define SND_LEAD   1440u                         /* 30 ms por delante */
+#define SND_AMP    127                           /* el altavoz arriba */
+#define SND_MAXCHG 8192
+
+static uint32_t chg[SND_MAXCHG];                 /* T-estados de los cambios */
+static int nchg, snd_now, snd_lv0;               /* nivel ahora y al empezar la imagen */
+static int8_t snd_buf[2][SND_FRAME] __attribute__((aligned(4)));
+static int snd_bi, snd_on;
+static uint32_t snd_t0, snd_wpos;
+
+static void snd_reg(uint32_t t, int r, int v)
+{
+    for (int c = SND_CH; c < SND_CH + 4; c++) zxv_ay_event(t, (int)ZXV_SMP_REG(c, r), v);
+}
+
+static void snd_upload(uint32_t dst, const void *src, uint32_t len)
+{
+    while (REG8(ZXV_S_SMP_UPLOAD) == 1) {}       /* la anterior aún no ha acabado */
+    *(volatile uint32_t *)(uintptr_t)ZXV_S_SMP_SRC = (uint32_t)(uintptr_t)src;
+    *(volatile uint32_t *)(uintptr_t)ZXV_S_SMP_DST = dst;
+    *(volatile uint32_t *)(uintptr_t)ZXV_S_SMP_LEN = len;
+    __asm__ volatile ("fence w, w" ::: "memory");
+    REG8(ZXV_S_SMP_UPLOAD) = 1;
+}
+
+static void snd_init(void)
+{
+    static uint32_t e[3] = { 0 | (uint32_t)ZXV_SMP_PCM8 << 24, SND_RING, 0 };   /* en bucle */
+    snd_upload(ZXV_SMP_TABLE + SND_SLOT * ZXV_SMP_SLOT_SIZE, e, sizeof e);
+    while (REG8(ZXV_S_SMP_UPLOAD) == 1) {}
+    for (int c = 0; c < 4; c++) zxv_smp_prepare(SND_CH + c, SND_SLOT, 0x10000u, SND_VOL, c < 2 ? 0 : 255);
+}
+
+static void snd_beeper(int level)
+{
+    if (level == snd_now) return;
+    snd_now = level;
+    if (nchg < SND_MAXCHG) chg[nchg++] = (uint32_t)z.cyc;
+}
+
+/* Al empezar cada imagen: si hace falta, el canal vuelve a empezar */
+static void snd_frame_start(void)
+{
+    uint32_t now = zxv_time_us();
+    if (snd_on) {
+        int32_t dt = (int32_t)(now - snd_t0);    /* antes de empezar, negativo */
+        int32_t d = (int32_t)snd_wpos - (int32_t)(((int64_t)dt * 6) / 125);
+        if (d >= (int32_t)(SND_LEAD / 2) && d <= (int32_t)(SND_RING - 3 * SND_FRAME)) return;
+        snd_reg(now, ZXV_SMP_CTRL, ZXV_SMP_STOP | ZXV_SMP_NOINTERP);
+    }
+    snd_on = 1;
+    snd_wpos = 0;
+    snd_t0 = now + SND_LEAD * 125u / 6u;         /* la muestra 0 suena aquí */
+    snd_reg(snd_t0 - ZXV_BEEP_LATENCY_US, ZXV_SMP_CTRL, ZXV_SMP_KEY | ZXV_SMP_NOINTERP);
+}
+
+/* Al acabar: las 960 muestras de la imagen, al anillo */
+static void snd_frame_end(void)
+{
+    int8_t *o = snd_buf[snd_bi];
+    int lv = snd_lv0, k = 0;
+    uint32_t pos = 0;                            /* en quintos de T: 364 por muestra */
+    for (uint32_t i = 0; i < SND_FRAME; i++) {
+        uint32_t end = (i + 1) * 364u, acc = 0;
+        while (k < nchg && chg[k] * 5u < end) {
+            uint32_t t = chg[k++] * 5u;
+            if (lv) acc += t - pos;
+            pos = t; lv ^= 1;
+        }
+        if (lv) acc += end - pos;
+        pos = end;
+        o[i] = (int8_t)(acc * SND_AMP / 364u);
+    }
+    nchg = 0;
+    snd_lv0 = snd_now;                           /* con los cambios pasado el final */
+    if (snd_on) {
+        snd_upload(snd_wpos % SND_RING, o, SND_FRAME);
+        snd_bi ^= 1;
+        snd_wpos += SND_FRAME;
+        if (snd_wpos >= 2 * SND_RING) { snd_wpos -= SND_RING; snd_t0 += 500000u; }
+    }
+}
+
+/* Silencio ya (al reiniciar, al ir al selector) */
+static void snd_silence(void)
+{
+    if (snd_on) snd_reg(zxv_time_us(), ZXV_SMP_CTRL, ZXV_SMP_STOP | ZXV_SMP_NOINTERP);
+    snd_on = 0;
+    nchg = 0;
+    snd_now = snd_lv0 = 0;
+}
+
 static uint8_t io_read(void *c, uint16_t p)
 {
     (void)c;
@@ -64,7 +179,7 @@ static uint8_t io_read(void *c, uint16_t p)
 static void io_write(void *c, uint16_t p, uint8_t v)
 {
     (void)c;
-    if (!(p & 1)) { border = v & 7; last_out = v; }
+    if (!(p & 1)) { border = v & 7; last_out = v; snd_beeper((v >> 4) & 1); }
 }
 
 static uint8_t mem_read(void *c, uint16_t a) { (void)c; return zmem[a]; }
@@ -77,6 +192,7 @@ static void machine_reset(void)
     z80f_init(&z, bus);
     z80f_reset(&z);
     border = 7; last_out = 0;
+    snd_silence();
 }
 
 /* ------------------------------------------------------------------ */
@@ -129,11 +245,13 @@ static void tap_trap(void)
 
 static void run_frame(void)
 {
+    snd_frame_start();
     z80f_int(&z);
     while (z.cyc < FRAME_T) {
         if (z.PC == 0x0556 && tap >= 0) tap_trap();
         else z80f_step(&z);
     }
+    snd_frame_end();
     z.cyc -= FRAME_T;
     frames++;
 }
@@ -470,6 +588,7 @@ int main(void)
         return 1;
     }
     zxv_file_close(f);
+    snd_init();
     screen_init();
     machine_reset();
     for (int i = 0; i < 32; i++) hits_prev[i] = REG8(ZXV_I_KEY_HITS + (uint32_t)i);
@@ -485,6 +604,7 @@ int main(void)
         zxv_wait_vblank();
         if (key_hit(0x3A)) {                     /* F1: selector */
             while (zxv_key_get() >= 0) {}
+            snd_silence();
             browser(1);
             for (int i = 0; i < 32; i++) hits_prev[i] = REG8(ZXV_I_KEY_HITS + (uint32_t)i);
             while (zxv_key_get() >= 0) {}
