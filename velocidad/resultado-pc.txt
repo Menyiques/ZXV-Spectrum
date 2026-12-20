@@ -1,0 +1,13 @@
+ZXV-Z80: Spectrum 48K en ZX-V (prueba)
+c/T = ciclos de ZX-V por ciclo del Z80; limite 41
+
+A punteros
+ arranque  18,26 c/T  44 %
+ BASIC     18,33 c/T  44 %
+ pantalla  158452 c, a 50/s  5,50 %
+ suma pantalla 86EF0200
+B directo
+ arranque  15,77 c/T  38 %
+ BASIC     15,29 c/T  37 %
+ pantalla  158452 c, a 50/s  5,50 %
+ suma pantalla 86EF0200
