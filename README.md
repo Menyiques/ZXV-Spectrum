@@ -70,8 +70,12 @@ y el mando 1 como Kempston.
   Cada imagen del Spectrum (20 ms) son 960 muestras de 48 kHz, cada una con
   la parte de su tiempo en que el altavoz estuvo arriba: los cambios muy
   rápidos (efectos por anchura de pulso) salen como niveles intermedios,
-  sin perderse. Se suben a un anillo de 0,5 s en la memoria de sonido, unos
-  30 ms por delante de lo que suena.
+  sin perderse. Se suben a un anillo de 0,5 s en la memoria de sonido, por
+  delante de lo que suena, sin esperar nunca a la subida anterior: lo que
+  se ha juntado se sube de una vez cuando ha acabado. Una subida tarda en
+  la placa unos 50 ms con el firmware de la 1.1.0 de ZX-V (y unos 20 con
+  el siguiente), así que al arrancar se mide y el adelanto es el doble más
+  10 ms: unos 110 ms con la 1.1.0, unos 50 con el siguiente.
 - AY (128K): al primer AY de ZX-V, que es el mismo chip con el mismo reloj,
   por la cola con marca de tiempo: cada escritura suena a la hora de su
   T-estado, en la misma escala que el beeper.
