@@ -1252,7 +1252,7 @@ static const char *open_file(const char *name)
 /* Selector de ficheros                                                 */
 
 #define MAXF 200
-static char names[MAXF][40];
+static char names[MAXF][sizeof ((zxv_dirent *)0)->name];  /* el nombre entero */
 static uint8_t isdir[MAXF];
 static int nfiles;
 
@@ -1269,9 +1269,9 @@ static void scan_dir(void)
     while (nfiles < MAXF && zxv_dir_read(d, &e) == 1) {
         int dir = (e.attr & ZXV_ATTR_DIR) != 0, l = 0;
         if (!dir && !has_ext(e.name, ".tap") && !has_ext(e.name, ".tzx") && !has_ext(e.name, ".z80") && !has_ext(e.name, ".sna")) continue;
-        while (e.name[l]) l++;
-        if (l >= 40) continue;                   /* nombre demasiado largo para la lista */
-        memcpy(names[nfiles], e.name, (uint32_t)l + 1);
+        while (l < (int)sizeof e.name - 1 && e.name[l]) l++;
+        memcpy(names[nfiles], e.name, (uint32_t)l);
+        names[nfiles][l] = 0;
         isdir[nfiles] = (uint8_t)dir;
         nfiles++;
     }
@@ -1302,9 +1302,16 @@ static int browser(int can_return)
             char b[34];
             int n = 0;
             if (k < nfiles) {
+                /* Se recorta solo al pintarlo: 30 columnas (29 si es carpeta, por la /) */
+                int room = isdir[k] ? 29 : 30, l = 0;
+                while (names[k][l]) l++;
                 b[n++] = ' ';
-                for (const char *s = names[k]; *s && n < 31; s++) b[n++] = *s;
-                if (isdir[k] && n < 32) b[n++] = '/';
+                if (l <= room) for (const char *s = names[k]; *s; s++) b[n++] = *s;
+                else {
+                    for (int j = 0; j < room - 3; j++) b[n++] = names[k][j];
+                    b[n++] = '.'; b[n++] = '.'; b[n++] = '.';
+                }
+                if (isdir[k]) b[n++] = '/';
             }
             b[n] = 0;
             if (k == sel) text_line(LIST_TOP + i, b, 7, 0);
@@ -1370,9 +1377,8 @@ int main(void)
     have48 = load_rom("48.rom", rom48_buf, sizeof rom48_buf);
     have128 = load_rom("128.rom", rom128, sizeof rom128);
     if (!have48 && !have128) {
-        zxv_print_str("ZXV-Spectrum: falta 48.rom (la ROM del Spectrum 48K)\n"
-                      "o 128.rom (la del 128K, 32 KB) en esta carpeta.\n"
-                      "No van con el programa.\n");
+        /* El BASIC limpia la pantalla al volver: el aviso va en su informe */
+        zxv_report_error(1, "Falta 48.rom o 128.rom");   /* W Falta 48.rom o 128.rom (1), 0:1 */
         return 1;
     }
     rom48 = have48 ? rom48_buf : rom128 + 0x4000;
