@@ -1,7 +1,10 @@
 # ZXV-Spectrum: un Spectrum 48K y 128K en ZX-V
 
-Programa nativo de ZX-V (`spectrum.zxv`) que funciona en cualquier ZX-V
-(la máquina de las dos Pico 2, el emulador oficial o ZXV-Pi). El Z80 es el
+Programa nativo de [ZX-V](https://github.com/cronomantic/ZX-V) (`spectrum.zxv`)
+que funciona en cualquier ZX-V (la máquina de las dos Pico 2, el emulador
+oficial o [ZXV-Pi](https://github.com/Menyiques/ZXV-Pi), donde se ha probado
+en una Raspberry Pi 3B). Se baja ya compilado de la página de
+[releases](https://github.com/Menyiques/ZXV-Spectrum/releases). El Z80 es el
 núcleo de ZXC (`z80.c`, `z80.h`: código propio, exacto al ciclo de máquina),
 compilado con la memoria en línea, paginada y con la contención de la ULA
 (`build.sh` hace `out/z80_fast.c`; los tiempos de la ULA están en `ula.h`).
@@ -97,3 +100,20 @@ el bloque 0x18 con compresión Z-RLE y los formatos PZX y CSW sueltos.
 
 `velocidad/` es la prueba previa: 15,3 ciclos de ZX-V por ciclo del Z80
 (37 % de ZX-V para 3,5 MHz) y 5,5 % más por redibujar la pantalla.
+
+## Compilar
+
+Hace falta `riscv64-unknown-elf-gcc` (en Windows, el de MSYS2 en
+`C:\msys64\mingw64`, que `build.sh` pone en el PATH) y Python 3:
+
+    sh build.sh
+
+Sale `out/spectrum.zxv`. `sdk/` es la parte del SDK de ZX-V que hace falta
+(`crt0.S`, `zxv.ld`, `zxv.h` y `zxv_api.h`), copiada del repositorio de
+ZX-V; `tools/mkzxv.py` hace el `.zxv` a partir del ELF.
+
+## Licencia
+
+ZXV-Spectrum se publica con la licencia **GPL 3** (`LICENSE`). El SDK de
+ZX-V (`sdk/`) es MIT, © Cronomantic (`sdk/LICENSE`). No incluye ninguna ROM:
+ni las del Spectrum (© Amstrad) ni la de ZX-V.

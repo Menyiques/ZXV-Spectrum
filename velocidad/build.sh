@@ -5,7 +5,7 @@
 set -e
 export PATH=/c/msys64/mingw64/bin:$PATH
 cd "$(dirname "$0")"
-SDK=../../third_party/zxv_sdk
+SDK=../sdk
 MARCH=rv32imac_zicsr_zifencei_zba_zbb_zbs_zbkb_zcb_zcmp
 mkdir -p out
 {
@@ -24,4 +24,4 @@ riscv64-unknown-elf-gcc -O2 -march=$MARCH -mabi=ilp32 -ffreestanding -fno-builti
   $SDK/crt0.S zxvz80.c ../z80.c out/z80_fast.c -lgcc -o out/zxvz80.elf
 riscv64-unknown-elf-objcopy -O binary -j .text -j .rodata -j .data -j .tdata out/zxvz80.elf out/zxvz80.bin
 riscv64-unknown-elf-size out/zxvz80.elf
-python ../../tools/mkzxv.py out/zxvz80.elf out/zxvz80.bin out/zxvz80.zxv ZXVZ80 1
+python ../tools/mkzxv.py out/zxvz80.elf out/zxvz80.bin out/zxvz80.zxv ZXVZ80 1
