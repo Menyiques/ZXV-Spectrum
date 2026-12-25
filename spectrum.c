@@ -122,9 +122,15 @@ static const uint8_t *rom_basic(void) { return is128 ? rom128 + 0x4000 : rom48; 
 /* que los canales 8-11 tocan en bucle a 48 kHz desde snd_t0 (us de     */
 /* ZX-V): dos a cada lado, para que suene como el beeper de ZX-V.       */
 /* La muestra wpos del anillo suena en snd_t0 + wpos / 48 ms: se escribe*/
-/* unos 30 ms por delante (la imagen se emula de golpe tras el VBLANK y */
-/* las 5 de cada 6 VBLANK la adelantan hasta 13 ms). Si se sale del     */
-/* margen (al empezar, tras el selector, si va lento), vuelve a empezar.*/
+/* snd_lead muestras por delante. Cada imagen deja sus muestras en una  */
+/* copia del anillo en la RAM (snd_local), y lo que falte por subir se  */
+/* sube de una vez cuando la subida anterior ya ha acabado: nunca se    */
+/* espera. Una subida tarda en la placa entre 3 y 50 ms según el        */
+/* firmware (con el de la 1.1.0, 50 ms aunque sea pequeña), así que al  */
+/* arrancar se mide y el adelanto es el doble más 10 ms (la imagen se   */
+/* emula de golpe tras el VBLANK, y las 5 de cada 6 VBLANK la adelantan */
+/* hasta 13 ms). Si se sale del margen (al empezar, tras el selector,   */
+/* si va lento), vuelve a empezar.                                      */
 /*                                                                      */
 /* El AY (128K) va al primer AY de ZX-V, que es el mismo (1,7734 MHz),  */
 /* por la cola con marca de tiempo: cada escritura a la hora de su      */
@@ -135,15 +141,16 @@ static const uint8_t *rom_basic(void) { return is128 ? rom128 + 0x4000 : rom48; 
 #define SND_SLOT   255                           /* su entrada en la tabla */
 #define SND_RING   24000u                        /* 0,5 s: 25 imágenes */
 #define SND_FRAME  960u                          /* muestras por imagen */
-#define SND_LEAD   1440u                         /* 30 ms por delante */
+#define SND_LEAD_MIN 1440u                       /* 30 ms por delante, como poco */
 #define SND_AMP    127                           /* el altavoz arriba */
 #define SND_MAXCHG 8192
 
 static uint32_t chg[SND_MAXCHG];                 /* T-estados de los cambios */
 static int nchg, snd_now, snd_lv0;               /* nivel ahora y al empezar la imagen */
-static int8_t snd_buf[2][SND_FRAME] __attribute__((aligned(4)));
-static int snd_bi, snd_on;
-static uint32_t snd_t0, snd_wpos;
+static int8_t snd_local[SND_RING] __attribute__((aligned(4)));   /* el anillo, aquí */
+static int snd_on;
+static uint32_t snd_t0, snd_wpos, snd_upos;      /* escrito; subido o subiéndose */
+static uint32_t snd_lead = SND_LEAD_MIN;          /* muestras por delante (snd_init) */
 static uint8_t ay_reg[16], ay_sel;
 static const uint8_t ay_mask[16] = { 0xFF, 0x0F, 0xFF, 0x0F, 0xFF, 0x0F, 0x1F, 0xFF,
                                      0x1F, 0x1F, 0x1F, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF };
@@ -163,11 +170,28 @@ static void snd_upload(uint32_t dst, const void *src, uint32_t len)
     REG8(ZXV_S_SMP_UPLOAD) = 1;
 }
 
+/* Lo escrito y aún no subido, de una vez (hasta el final del anillo), si
+   la subida anterior ya ha acabado; si no, a la próxima */
+static void snd_flush(void)
+{
+    if (!snd_on || snd_upos >= snd_wpos || REG8(ZXV_S_SMP_UPLOAD) == 1) return;
+    uint32_t from = snd_upos % SND_RING, n = snd_wpos - snd_upos;
+    if (n > SND_RING - from) n = SND_RING - from;
+    snd_upload(from, snd_local + from, n);
+    snd_upos += n;
+}
+
 static void snd_init(void)
 {
     static uint32_t e[3] = { 0 | (uint32_t)ZXV_SMP_PCM8 << 24, SND_RING, 0 };   /* en bucle */
+    zxv_wait_vblank();                           /* lo que tarda una subida, como mucho */
+    uint32_t t = zxv_time_us();
     snd_upload(ZXV_SMP_TABLE + SND_SLOT * ZXV_SMP_SLOT_SIZE, e, sizeof e);
     while (REG8(ZXV_S_SMP_UPLOAD) == 1) {}
+    t = zxv_time_us() - t;
+    snd_lead = (2u * t + 10000u) * 6u / 125u;
+    if (snd_lead < SND_LEAD_MIN) snd_lead = SND_LEAD_MIN;
+    if (snd_lead > SND_RING / 4) snd_lead = SND_RING / 4;
     for (int c = 0; c < 4; c++) zxv_smp_prepare(SND_CH + c, SND_SLOT, 0x10000u, SND_VOL, c < 2 ? 0 : 255);
 }
 
@@ -204,12 +228,13 @@ static void snd_frame_start(void)
     if (snd_on) {
         int32_t dt = (int32_t)(now - snd_t0);    /* antes de empezar, negativo */
         int32_t d = (int32_t)snd_wpos - (int32_t)(((int64_t)dt * 6) / 125);
-        if (d >= (int32_t)(SND_LEAD / 2) && d <= (int32_t)(SND_RING - 3 * SND_FRAME)) return;
+        if (d >= (int32_t)(snd_lead / 2) && d <= (int32_t)(SND_RING - 3 * SND_FRAME) &&
+            snd_wpos - snd_upos <= SND_RING / 2) { snd_flush(); return; }
         snd_reg(now, ZXV_SMP_CTRL, ZXV_SMP_STOP | ZXV_SMP_NOINTERP);
     }
     snd_on = 1;
-    snd_wpos = 0;
-    snd_t0 = now + SND_LEAD * 125u / 6u;         /* la muestra 0 suena aquí */
+    snd_wpos = snd_upos = 0;
+    snd_t0 = now + snd_lead * 125u / 6u;         /* la muestra 0 suena aquí */
     snd_reg(snd_t0 - ZXV_BEEP_LATENCY_US, ZXV_SMP_CTRL, ZXV_SMP_KEY | ZXV_SMP_NOINTERP);
     if (is128)                                   /* el AY, como lo dejó el Spectrum */
         for (int r = 0; r < 14; r++) zxv_ay_event(snd_t0 - ZXV_BEEP_LATENCY_US, r, ay_reg[r]);
@@ -219,7 +244,7 @@ static void snd_frame_start(void)
 /* T / 960, la muestra i va de i * frame_t a (i + 1) * frame_t.         */
 static void snd_frame_end(void)
 {
-    int8_t *o = snd_buf[snd_bi];
+    int8_t *o = snd_local + snd_wpos % SND_RING;   /* 25 imágenes justas: no da la vuelta */
     int lv = snd_lv0, k = 0;
     uint32_t pos = 0, ft = (uint32_t)frame_t;
     for (uint32_t i = 0; i < SND_FRAME; i++) {
@@ -236,10 +261,11 @@ static void snd_frame_end(void)
     nchg = 0;
     snd_lv0 = snd_now;                           /* con los cambios pasado el final */
     if (snd_on) {
-        snd_upload(snd_wpos % SND_RING, o, SND_FRAME);
-        snd_bi ^= 1;
         snd_wpos += SND_FRAME;
-        if (snd_wpos >= 2 * SND_RING) { snd_wpos -= SND_RING; snd_t0 += 500000u; }
+        if (snd_wpos >= 2 * SND_RING && snd_upos >= SND_RING) {
+            snd_wpos -= SND_RING; snd_upos -= SND_RING; snd_t0 += 500000u;
+        }
+        snd_flush();
     }
 }
 
