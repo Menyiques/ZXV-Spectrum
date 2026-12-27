@@ -269,10 +269,16 @@ static void snd_frame_end(void)
     }
 }
 
-/* Silencio ya (al reiniciar, al ir al selector) */
+/* Silencio ya (al reiniciar, al ir al selector, al salir). En la cola   */
+/* quedan escrituras del AY con hora futura (hasta snd_lead) que volverían*/
+/* a subir el volumen: se calla también justo detrás de la última.       */
 static void snd_silence(void)
 {
-    if (snd_on) snd_reg(zxv_time_us(), ZXV_SMP_CTRL, ZXV_SMP_STOP | ZXV_SMP_NOINTERP);
+    if (snd_on) {
+        uint32_t t = snd_time(0) + 1000u;
+        snd_reg(zxv_time_us(), ZXV_SMP_CTRL, ZXV_SMP_STOP | ZXV_SMP_NOINTERP);
+        for (int r = 8; r <= 10; r++) zxv_ay_event(t, r, 0);
+    }
     ay_mute();
     snd_on = 0;
     nchg = 0;
@@ -1359,7 +1365,7 @@ static int browser(int can_return)
         else if (k == 27 && can_return) return 0;
         else if (k == 0xF000 + 0x3B && have128 && have48) set_model(!is128); /* F2 */
         else if (k == 0xF000 + 0x3E) { machine_reset(); return 1; }       /* F5 */
-        else if (k == 0xF000 + 0x43) zxv_exit_to_basic(0);                /* F10 */
+        else if (k == 0xF000 + 0x43) { snd_silence(); zxv_exit_to_basic(0); } /* F10 */
         else if (k == 8) { if (zxv_dir_change("..") == 0) { scan_dir(); sel = top = 0; } }
         else if (k == 13 && nfiles) {
             if (isdir[sel]) {
@@ -1430,7 +1436,7 @@ int main(void)
             while (zxv_key_get() >= 0) {}
         }
         if (key_hit(0x3E)) machine_reset();      /* F5 */
-        if (key_hit(0x43)) zxv_exit_to_basic(0); /* F10 */
+        if (key_hit(0x43)) { snd_silence(); zxv_exit_to_basic(0); }   /* F10 */
         while (zxv_key_get() >= 0) {}            /* la cola no se usa aquí */
 
         if (tape_play) {
